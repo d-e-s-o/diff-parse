@@ -5,6 +5,7 @@
 
 use std::io::BufRead;
 use std::io::Error;
+use std::io::ErrorKind;
 use std::io::Result as IoResult;
 use std::rc::Rc;
 use std::str::FromStr;
@@ -132,14 +133,14 @@ impl State {
         file: src.clone(),
         op: op_src,
         line: start_src.parse().map_err(|error| {
-          Error::other(format!(
+          invalid_data(format!(
             r#"failed to parse start line number in line: "{line}": {error}"#
           ))
         })?,
         // Because a diff header might not contain counts if only a
         // single line is affected, we provide the default "1" here.
         count: count_src.unwrap_or("1").parse().map_err(|error| {
-          Error::other(format!(
+          invalid_data(format!(
             r#"failed to parse line count in line: "{line}": {error}"#
           ))
         })?,
@@ -148,12 +149,12 @@ impl State {
         file: dst.clone(),
         op: op_dst,
         line: start_dst.parse().map_err(|error| {
-          Error::other(format!(
+          invalid_data(format!(
             r#"failed to parse start line number in line: "{line}": {error}"#
           ))
         })?,
         count: count_dst.unwrap_or("1").parse().map_err(|error| {
-          Error::other(format!(
+          invalid_data(format!(
             r#"failed to parse line count in line: "{line}": {error}"#
           ))
         })?,
@@ -245,10 +246,17 @@ impl State {
       },
     };
 
-    Err(Error::other(format!(
+    Err(invalid_data(format!(
       r#"encountered unexpected line: "{line}" (state: {self:?})"#
     )))
   }
+}
+
+
+/// Compose the error we report for input that is not the diff we
+/// expected.
+fn invalid_data(msg: String) -> Error {
+  Error::new(ErrorKind::InvalidData, msg)
 }
 
 
