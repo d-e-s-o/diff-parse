@@ -3,12 +3,14 @@
 
 //! A module for parsing diffs.
 
-use std::io::BufRead;
 use std::io::Error;
 use std::io::ErrorKind;
+use std::io::Read;
 use std::io::Result as IoResult;
 use std::rc::Rc;
 use std::str::FromStr;
+
+use crate::lines::Lines;
 
 
 /// Check whether a line starts with a character that indicates a line
@@ -262,18 +264,18 @@ fn invalid_data(msg: String) -> Error {
 
 /// A type interpreting a diff and extracting relevant information.
 pub struct Parser<R> {
-  /// The source the diff is read from.
-  reader: R,
+  /// The lines of the diff we are reading.
+  lines: Lines<R>,
   state: State,
   diffs: Vec<(File, File)>,
 }
 
-impl<R: BufRead> Parser<R> {
+impl<R: Read> Parser<R> {
   /// Create a new `Parser` object that reads its diff from `reader`.
   #[inline]
   pub fn new(reader: R) -> Self {
     Self {
-      reader,
+      lines: Lines::new(reader),
       state: State::Start,
       diffs: Vec::new(),
     }
@@ -281,23 +283,9 @@ impl<R: BufRead> Parser<R> {
 
   /// Read and parse the entire diff.
   pub fn parse(&mut self) -> IoResult<()> {
-    let mut line = String::new();
-
-    loop {
-      line.clear();
-
-      let count = self.reader.read_line(&mut line)?;
-      if count == 0 {
-        // We have reached end-of-file.
-        break Ok(())
-      }
-
-      // Remove trailing new line symbols, we already expect lines.
-      let line = if let Some(line) = line.strip_suffix('\n') {
-        line
-      } else {
-        &line
-      };
+    while let Some(line) = self.lines.next_line()? {
+      let line = str::from_utf8(line)
+        .map_err(|error| invalid_data(format!("encountered invalid UTF-8 in line: {error}")))?;
       // We simply ignore any empty lines and do not even hand them into
       // the state for further consideration because they cannot change
       // anything.
@@ -305,6 +293,8 @@ impl<R: BufRead> Parser<R> {
         let () = self.state.parse(&mut self.diffs, line)?;
       }
     }
+
+    Ok(())
   }
 
   /// Retrieve all found diffs.
