@@ -17,15 +17,6 @@ const FILE_STRING: &str = r"([^ \t]+)";
 const ADDSUB_STRING: &str = r"([+\-])";
 const NUMLINE_STRING: &str = r"([0-9]+)";
 
-static DIFF_DIFF_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-  // Aside from '+' and '-' we have a "continuation" character ('\') in
-  // here which essentially just indicates a line that is being ignored.
-  // This character is used (in conjunction with the string "No newline at
-  // end of file") to indicate that a newline symbol at the end of a file
-  // is added or removed, for instance.
-  Regex::new(r"^[+\-\\ ]").unwrap()
-});
-static DIFF_NODIFF_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^+\- ]").unwrap());
 static DIFF_SRC_REGEX: LazyLock<Regex> =
   LazyLock::new(|| Regex::new(&format!("^---{WS_STRING}{FILE_STRING}")).unwrap());
 static DIFF_DST_REGEX: LazyLock<Regex> =
@@ -39,6 +30,16 @@ static DIFF_HEAD_REGEX: LazyLock<Regex> = LazyLock::new(|| {
   ))
   .unwrap()
 });
+
+
+/// Check whether a line starts with a character that indicates a line
+/// outside of the actual diff.
+fn starts_with_no_diff(line: &str) -> bool {
+  line
+    .as_bytes()
+    .first()
+    .is_some_and(|byte| !matches!(byte, b'+' | b'-' | b' '))
+}
 
 
 /// An enumeration of the supported operations in a diff.
@@ -189,18 +190,24 @@ impl State {
 
   /// Try matching a line that contains no actual diff.
   fn match_no_diff(&mut self, line: &str) -> Option<IoResult<()>> {
-    DIFF_NODIFF_REGEX.is_match(line).then_some(Ok(()))
+    starts_with_no_diff(line).then_some(Ok(()))
   }
 
   /// Try matching an actual diff line.
   fn match_diff(&mut self, line: &str) -> Option<IoResult<()>> {
-    DIFF_DIFF_REGEX.is_match(line).then_some(Ok(()))
+    // Aside from '+' and '-' we have a "continuation" character ('\') in
+    // here which essentially just indicates a line that is being ignored.
+    // This character is used (in conjunction with the string "No newline
+    // at end of file") to indicate that a newline symbol at the end of a
+    // file is added or removed, for instance.
+    let is_diff = matches!(line.as_bytes().first(), Some(b'+' | b'-' | b'\\' | b' '));
+    is_diff.then_some(Ok(()))
   }
 
   /// Try matching a line not from an actual diff that indicates the
   /// start of a new file.
   fn restart(&mut self, line: &str) -> Option<IoResult<()>> {
-    DIFF_NODIFF_REGEX.is_match(line).then_some(())?;
+    starts_with_no_diff(line).then_some(())?;
     self.advance(Self::Start)
   }
 
@@ -312,6 +319,21 @@ mod tests {
 
   use std::ops::Deref as _;
 
+
+  /// Verify that we can recognize a line as being outside of an actual
+  /// diff correctly.
+  #[test]
+  fn no_diff_line_detection() {
+    assert!(starts_with_no_diff("@@ -1 +1 @@"));
+    assert!(starts_with_no_diff("\\ No newline at end of file"));
+    assert!(starts_with_no_diff("\t"));
+    assert!(starts_with_no_diff("\u{a0}"));
+
+    assert!(!starts_with_no_diff("+added"));
+    assert!(!starts_with_no_diff("-removed"));
+    assert!(!starts_with_no_diff(" context"));
+    assert!(!starts_with_no_diff(""));
+  }
 
   /// Test parsing of a very simple one-line-change diff.
   #[test]
