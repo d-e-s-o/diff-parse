@@ -23,6 +23,18 @@ fn starts_with_no_diff(line: &str) -> bool {
 }
 
 
+/// Check whether a line belongs to a hunk, as opposed to describing
+/// the diff around it.
+fn is_diff_line(line: &str) -> bool {
+  // Aside from '+' and '-' we have a "continuation" character ('\') in
+  // here which essentially just indicates a line that is being ignored.
+  // This character is used (in conjunction with the string "No newline
+  // at end of file") to indicate that a newline symbol at the end of a
+  // file is added or removed, for instance.
+  matches!(line.as_bytes().first(), Some(b'+' | b'-' | b' ' | b'\\'))
+}
+
+
 /// Extract the file name from a header line that starts with `prefix`.
 fn parse_file_name<'s>(line: &'s str, prefix: &str) -> Option<&'s str> {
   let rest = line.strip_prefix(prefix)?.trim_start_matches([' ', '\t']);
@@ -198,13 +210,7 @@ impl State {
 
   /// Try matching an actual diff line.
   fn match_diff(&mut self, line: &str) -> Option<IoResult<()>> {
-    // Aside from '+' and '-' we have a "continuation" character ('\') in
-    // here which essentially just indicates a line that is being ignored.
-    // This character is used (in conjunction with the string "No newline
-    // at end of file") to indicate that a newline symbol at the end of a
-    // file is added or removed, for instance.
-    let is_diff = matches!(line.as_bytes().first(), Some(b'+' | b'-' | b'\\' | b' '));
-    is_diff.then_some(Ok(()))
+    is_diff_line(line).then_some(Ok(()))
   }
 
   /// Try matching a line not from an actual diff that indicates the
@@ -323,6 +329,19 @@ mod tests {
     assert!(!starts_with_no_diff("-removed"));
     assert!(!starts_with_no_diff(" context"));
     assert!(!starts_with_no_diff(""));
+  }
+
+  /// Verify that hunk content is told apart from lines describing it.
+  #[test]
+  fn diff_line_detection() {
+    assert!(is_diff_line("+added"));
+    assert!(is_diff_line("-removed"));
+    assert!(is_diff_line(" context"));
+    assert!(is_diff_line("\\ No newline at end of file"));
+
+    assert!(!is_diff_line("@@ -1,2 +3,4 @@"));
+    assert!(!is_diff_line("diff --git a/main.c b/main.c"));
+    assert!(!is_diff_line(""));
   }
 
   /// Check that we can parse a header line containing a file name.
