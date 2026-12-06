@@ -12,15 +12,9 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-const WS_STRING: &str = r"[ \t]*";
-const FILE_STRING: &str = r"([^ \t]+)";
 const ADDSUB_STRING: &str = r"([+\-])";
 const NUMLINE_STRING: &str = r"([0-9]+)";
 
-static DIFF_SRC_REGEX: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(&format!("^---{WS_STRING}{FILE_STRING}")).unwrap());
-static DIFF_DST_REGEX: LazyLock<Regex> =
-  LazyLock::new(|| Regex::new(&format!(r"^\+\+\+{WS_STRING}{FILE_STRING}")).unwrap());
 static DIFF_HEAD_REGEX: LazyLock<Regex> = LazyLock::new(|| {
   // Note that in case a new file containing a single line is added the
   // diff header might not contain the second count.
@@ -39,6 +33,17 @@ fn starts_with_no_diff(line: &str) -> bool {
     .as_bytes()
     .first()
     .is_some_and(|byte| !matches!(byte, b'+' | b'-' | b' '))
+}
+
+
+/// Extract the file name from a header line that starts with `prefix`.
+fn parse_file_name<'s>(line: &'s str, prefix: &str) -> Option<&'s str> {
+  let rest = line.strip_prefix(prefix)?.trim_start_matches([' ', '\t']);
+  let file = match rest.find([' ', '\t']) {
+    Some(index) => &rest[..index],
+    None => rest,
+  };
+  (!file.is_empty()).then_some(file)
 }
 
 
@@ -165,26 +170,20 @@ impl State {
 
   /// Try parsing a line containing the source file.
   fn parse_src(&mut self, line: &str) -> Option<IoResult<()>> {
-    let captures = DIFF_SRC_REGEX.captures(line)?;
-    // It is fine to unwrap here because we know the queried capture
-    // group participates in the match unconditionally.
-    let src = captures.get(1).unwrap();
+    let src = parse_file_name(line, "---")?;
 
     self.advance(Self::Src {
-      src: Rc::new(src.as_str().to_owned()),
+      src: Rc::new(src.to_owned()),
     })
   }
 
   /// Try parsing a line containing the destination file.
   fn parse_dst(&mut self, line: &str, src: Rc<String>) -> Option<IoResult<()>> {
-    let captures = DIFF_DST_REGEX.captures(line)?;
-    // It is fine to unwrap here because we know the queried capture
-    // group participates in the match unconditionally.
-    let dst = captures.get(1).unwrap();
+    let dst = parse_file_name(line, "+++")?;
 
     self.advance(Self::Dst {
       src,
-      dst: Rc::new(dst.as_str().to_owned()),
+      dst: Rc::new(dst.to_owned()),
     })
   }
 
@@ -333,6 +332,22 @@ mod tests {
     assert!(!starts_with_no_diff("-removed"));
     assert!(!starts_with_no_diff(" context"));
     assert!(!starts_with_no_diff(""));
+  }
+
+  /// Check that we can parse a header line containing a file name.
+  #[test]
+  fn file_name_parsing() {
+    assert_eq!(parse_file_name("--- main.c", "---"), Some("main.c"));
+    assert_eq!(parse_file_name("+++/dev/null", "+++"), Some("/dev/null"));
+    assert_eq!(parse_file_name("+++\tmain.c", "+++"), Some("main.c"));
+    assert_eq!(
+      parse_file_name("--- main.c timestamp", "---"),
+      Some("main.c")
+    );
+
+    assert_eq!(parse_file_name("---", "---"), None);
+    assert_eq!(parse_file_name("---   ", "---"), None);
+    assert_eq!(parse_file_name("+++ main.c", "---"), None);
   }
 
   /// Test parsing of a very simple one-line-change diff.
