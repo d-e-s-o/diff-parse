@@ -15,7 +15,7 @@ use crate::lines::Lines;
 
 /// Check whether a line starts with a character that indicates a line
 /// outside of the actual diff.
-fn starts_with_no_diff(line: &str) -> bool {
+fn is_no_diff_line(line: &str) -> bool {
   line
     .as_bytes()
     .first()
@@ -205,7 +205,7 @@ impl State {
 
   /// Try matching a line that contains no actual diff.
   fn match_no_diff(&mut self, line: &str) -> Option<IoResult<()>> {
-    starts_with_no_diff(line).then_some(Ok(()))
+    is_no_diff_line(line).then_some(Ok(()))
   }
 
   /// Try matching an actual diff line.
@@ -216,7 +216,7 @@ impl State {
   /// Try matching a line not from an actual diff that indicates the
   /// start of a new file.
   fn restart(&mut self, line: &str) -> Option<IoResult<()>> {
-    starts_with_no_diff(line).then_some(())?;
+    is_no_diff_line(line).then_some(())?;
     self.advance(Self::Start)
   }
 
@@ -320,15 +320,15 @@ mod tests {
   /// diff correctly.
   #[test]
   fn no_diff_line_detection() {
-    assert!(starts_with_no_diff("@@ -1 +1 @@"));
-    assert!(starts_with_no_diff("\\ No newline at end of file"));
-    assert!(starts_with_no_diff("\t"));
-    assert!(starts_with_no_diff("\u{a0}"));
+    assert!(is_no_diff_line("@@ -1 +1 @@"));
+    assert!(is_no_diff_line("\\ No newline at end of file"));
+    assert!(is_no_diff_line("\t"));
+    assert!(is_no_diff_line("\u{a0}"));
 
-    assert!(!starts_with_no_diff("+added"));
-    assert!(!starts_with_no_diff("-removed"));
-    assert!(!starts_with_no_diff(" context"));
-    assert!(!starts_with_no_diff(""));
+    assert!(!is_no_diff_line("+added"));
+    assert!(!is_no_diff_line("-removed"));
+    assert!(!is_no_diff_line(" context"));
+    assert!(!is_no_diff_line(""));
   }
 
   /// Verify that hunk content is told apart from lines describing it.
