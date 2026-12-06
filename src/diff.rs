@@ -8,22 +8,6 @@ use std::io::Error;
 use std::io::Result as IoResult;
 use std::rc::Rc;
 use std::str::FromStr;
-use std::sync::LazyLock;
-
-use regex::Regex;
-
-const ADDSUB_STRING: &str = r"([+\-])";
-const NUMLINE_STRING: &str = r"([0-9]+)";
-
-static DIFF_HEAD_REGEX: LazyLock<Regex> = LazyLock::new(|| {
-  // Note that in case a new file containing a single line is added the
-  // diff header might not contain the second count.
-  Regex::new(&format!(
-    "^@@ {ADDSUB_STRING}{NUMLINE_STRING}(?:,{NUMLINE_STRING})? \
-         {ADDSUB_STRING}{NUMLINE_STRING}(?:,{NUMLINE_STRING})? @@"
-  ))
-  .unwrap()
-});
 
 
 /// Check whether a line starts with a character that indicates a line
@@ -44,6 +28,29 @@ fn parse_file_name<'s>(line: &'s str, prefix: &str) -> Option<&'s str> {
     None => rest,
   };
   (!file.is_empty()).then_some(file)
+}
+
+
+/// Check whether the text consists of one or more ASCII digits.
+fn is_numeric(text: &str) -> bool {
+  !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+
+/// Split a hunk range such as "-123,45" into its operation, start
+/// line, and optional line count.
+fn parse_range(range: &str) -> Option<(Op, &str, Option<&str>)> {
+  let (op, rest) = match range.as_bytes().first()? {
+    b'+' => (Op::Add, &range[1..]),
+    b'-' => (Op::Sub, &range[1..]),
+    _ => return None,
+  };
+  let (start, count) = match rest.split_once(',') {
+    Some((start, count)) => (start, Some(count)),
+    None => (rest, None),
+  };
+  let valid = is_numeric(start) && count.is_none_or(is_numeric);
+  valid.then_some((op, start, count))
 }
 
 
@@ -111,31 +118,27 @@ impl State {
     src: Rc<String>,
     dst: Rc<String>,
   ) -> Option<IoResult<()>> {
-    let captures = DIFF_HEAD_REGEX.captures(line)?;
+    let rest = line.strip_prefix("@@ ")?;
+    let (src_range, rest) = rest.split_once(' ')?;
+    let (dst_range, rest) = rest.split_once(' ')?;
+    if !rest.starts_with("@@") {
+      return None;
+    }
+    let (op_src, start_src, count_src) = parse_range(src_range)?;
+    let (op_dst, start_dst, count_dst) = parse_range(dst_range)?;
 
     let mut parse = || -> IoResult<()> {
-      // It is fine to unwrap captures 1-2 and 4-5 because we know they
-      // participate in the match unconditionally.
-      let add_src = captures.get(1).unwrap().as_str();
-      let start_src = captures.get(2).unwrap().as_str();
-      // Because a diff header might not contain counts if only a single
-      // line is affected, we provide the default "1" here.
-      let count_src = captures.get(3).map(|m| m.as_str()).unwrap_or("1");
-      let add_dst = captures.get(4).unwrap().as_str();
-      let start_dst = captures.get(5).unwrap().as_str();
-      let count_dst = captures.get(6).map(|m| m.as_str()).unwrap_or("1");
-
       let src_file = File {
         file: src.clone(),
-        // It is fine to unwrap here because the regex would not have
-        // matched if the operation was not valid.
-        op: add_src.parse().unwrap(),
+        op: op_src,
         line: start_src.parse().map_err(|error| {
           Error::other(format!(
             r#"failed to parse start line number in line: "{line}": {error}"#
           ))
         })?,
-        count: count_src.parse().map_err(|error| {
+        // Because a diff header might not contain counts if only a
+        // single line is affected, we provide the default "1" here.
+        count: count_src.unwrap_or("1").parse().map_err(|error| {
           Error::other(format!(
             r#"failed to parse line count in line: "{line}": {error}"#
           ))
@@ -143,15 +146,13 @@ impl State {
       };
       let dst_file = File {
         file: dst.clone(),
-        // It is fine to unwrap here because the regex would not have
-        // matched if the operation was not valid.
-        op: add_dst.parse().unwrap(),
+        op: op_dst,
         line: start_dst.parse().map_err(|error| {
           Error::other(format!(
             r#"failed to parse start line number in line: "{line}": {error}"#
           ))
         })?,
-        count: count_dst.parse().map_err(|error| {
+        count: count_dst.unwrap_or("1").parse().map_err(|error| {
           Error::other(format!(
             r#"failed to parse line count in line: "{line}": {error}"#
           ))
@@ -348,6 +349,33 @@ mod tests {
     assert_eq!(parse_file_name("---", "---"), None);
     assert_eq!(parse_file_name("---   ", "---"), None);
     assert_eq!(parse_file_name("+++ main.c", "---"), None);
+  }
+
+  /// Test that we can correctly detect a numeric value.
+  #[test]
+  fn numeric_text_detection() {
+    assert!(is_numeric("0"));
+    assert!(is_numeric("42"));
+
+    assert!(!is_numeric(""));
+    assert!(!is_numeric("+42"));
+    assert!(!is_numeric("4.2"));
+    // Non-ASCII digits are not accepted.
+    assert!(!is_numeric("\u{0661}"));
+  }
+
+  /// Make sure that a hunk range can be split up correctly.
+  #[test]
+  fn hunk_range_parsing() {
+    assert_eq!(parse_range("-6,6"), Some((Op::Sub, "6", Some("6"))));
+    assert_eq!(parse_range("+1"), Some((Op::Add, "1", None)));
+    assert_eq!(parse_range("-0,0"), Some((Op::Sub, "0", Some("0"))));
+
+    assert_eq!(parse_range(""), None);
+    assert_eq!(parse_range("*1,2"), None);
+    assert_eq!(parse_range("-x,2"), None);
+    assert_eq!(parse_range("-1,"), None);
+    assert_eq!(parse_range("-1,2,3"), None);
   }
 
   /// Test parsing of a very simple one-line-change diff.
