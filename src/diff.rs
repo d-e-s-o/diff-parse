@@ -1,11 +1,10 @@
-// Copyright (C) 2022 Daniel Mueller <deso@posteo.net>
+// Copyright (C) 2022-2026 Daniel Mueller <deso@posteo.net>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A module for parsing diffs.
 
 use std::io::BufRead;
 use std::io::Error;
-use std::io::ErrorKind;
 use std::io::Result as IoResult;
 use std::rc::Rc;
 use std::str::FromStr;
@@ -127,16 +126,14 @@ impl State {
         // matched if the operation was not valid.
         op: add_src.parse().unwrap(),
         line: start_src.parse().map_err(|error| {
-          Error::new(
-            ErrorKind::Other,
-            format!(r#"failed to parse start line number in line: "{line}": {error}"#),
-          )
+          Error::other(format!(
+            r#"failed to parse start line number in line: "{line}": {error}"#
+          ))
         })?,
         count: count_src.parse().map_err(|error| {
-          Error::new(
-            ErrorKind::Other,
-            format!(r#"failed to parse line count in line: "{line}": {error}"#),
-          )
+          Error::other(format!(
+            r#"failed to parse line count in line: "{line}": {error}"#
+          ))
         })?,
       };
       let dst_file = File {
@@ -145,16 +142,14 @@ impl State {
         // matched if the operation was not valid.
         op: add_dst.parse().unwrap(),
         line: start_dst.parse().map_err(|error| {
-          Error::new(
-            ErrorKind::Other,
-            format!(r#"failed to parse start line number in line: "{line}": {error}"#),
-          )
+          Error::other(format!(
+            r#"failed to parse start line number in line: "{line}": {error}"#
+          ))
         })?,
         count: count_dst.parse().map_err(|error| {
-          Error::new(
-            ErrorKind::Other,
-            format!(r#"failed to parse line count in line: "{line}": {error}"#),
-          )
+          Error::other(format!(
+            r#"failed to parse line count in line: "{line}": {error}"#
+          ))
         })?,
       };
       diffs.push((src_file, dst_file));
@@ -195,18 +190,18 @@ impl State {
 
   /// Try matching a line that contains no actual diff.
   fn match_no_diff(&mut self, line: &str) -> Option<IoResult<()>> {
-    DIFF_NODIFF_REGEX.is_match(line).then(|| Ok(()))
+    DIFF_NODIFF_REGEX.is_match(line).then_some(Ok(()))
   }
 
   /// Try matching an actual diff line.
   fn match_diff(&mut self, line: &str) -> Option<IoResult<()>> {
-    DIFF_DIFF_REGEX.is_match(line).then(|| Ok(()))
+    DIFF_DIFF_REGEX.is_match(line).then_some(Ok(()))
   }
 
   /// Try matching a line not from an actual diff that indicates the
   /// start of a new file.
   fn restart(&mut self, line: &str) -> Option<IoResult<()>> {
-    DIFF_NODIFF_REGEX.is_match(line).then(|| ())?;
+    DIFF_NODIFF_REGEX.is_match(line).then_some(())?;
     self.advance(Self::Start)
   }
 
@@ -244,10 +239,9 @@ impl State {
       },
     };
 
-    Err(Error::new(
-      ErrorKind::Other,
-      format!(r#"encountered unexpected line: "{line}" (state: {self:?})"#),
-    ))
+    Err(Error::other(format!(
+      r#"encountered unexpected line: "{line}" (state: {self:?})"#
+    )))
   }
 }
 
@@ -302,6 +296,13 @@ impl Parser {
   /// Retrieve all found diffs.
   pub fn diffs(&self) -> &[(File, File)] {
     &self.diffs
+  }
+}
+
+impl Default for Parser {
+  #[inline]
+  fn default() -> Self {
+    Self::new()
   }
 }
 
