@@ -8,8 +8,7 @@ use std::io::Error;
 use std::io::Result as IoResult;
 use std::rc::Rc;
 use std::str::FromStr;
-
-use once_cell::sync::Lazy;
+use std::sync::LazyLock;
 
 use regex::Regex;
 
@@ -18,7 +17,7 @@ const FILE_STRING: &str = r"([^ \t]+)";
 const ADDSUB_STRING: &str = r"([+\-])";
 const NUMLINE_STRING: &str = r"([0-9]+)";
 
-static DIFF_DIFF_REGEX: Lazy<Regex> = Lazy::new(|| {
+static DIFF_DIFF_REGEX: LazyLock<Regex> = LazyLock::new(|| {
   // Aside from '+' and '-' we have a "continuation" character ('\') in
   // here which essentially just indicates a line that is being ignored.
   // This character is used (in conjunction with the string "No newline at
@@ -26,12 +25,12 @@ static DIFF_DIFF_REGEX: Lazy<Regex> = Lazy::new(|| {
   // is added or removed, for instance.
   Regex::new(r"^[+\-\\ ]").unwrap()
 });
-static DIFF_NODIFF_REGEX: Lazy<Regex> = Lazy::new(|| Regex::new(r"^[^+\- ]").unwrap());
-static DIFF_SRC_REGEX: Lazy<Regex> =
-  Lazy::new(|| Regex::new(&format!("^---{WS_STRING}{FILE_STRING}")).unwrap());
-static DIFF_DST_REGEX: Lazy<Regex> =
-  Lazy::new(|| Regex::new(&format!(r"^\+\+\+{WS_STRING}{FILE_STRING}")).unwrap());
-static DIFF_HEAD_REGEX: Lazy<Regex> = Lazy::new(|| {
+static DIFF_NODIFF_REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[^+\- ]").unwrap());
+static DIFF_SRC_REGEX: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(&format!("^---{WS_STRING}{FILE_STRING}")).unwrap());
+static DIFF_DST_REGEX: LazyLock<Regex> =
+  LazyLock::new(|| Regex::new(&format!(r"^\+\+\+{WS_STRING}{FILE_STRING}")).unwrap());
+static DIFF_HEAD_REGEX: LazyLock<Regex> = LazyLock::new(|| {
   // Note that in case a new file containing a single line is added the
   // diff header might not contain the second count.
   Regex::new(&format!(
