@@ -253,32 +253,32 @@ impl State {
 
 
 /// A type interpreting a diff and extracting relevant information.
-pub struct Parser {
+pub struct Parser<R> {
+  /// The source the diff is read from.
+  reader: R,
   state: State,
   diffs: Vec<(File, File)>,
 }
 
-impl Parser {
-  /// Create a new `Parser` object in its initial state.
+impl<R: BufRead> Parser<R> {
+  /// Create a new `Parser` object that reads its diff from `reader`.
   #[inline]
-  pub fn new() -> Self {
+  pub fn new(reader: R) -> Self {
     Self {
+      reader,
       state: State::Start,
       diffs: Vec::new(),
     }
   }
 
-  /// Parse a list of lines.
-  pub fn parse<L>(&mut self, mut lines: L) -> IoResult<()>
-  where
-    L: BufRead,
-  {
+  /// Read and parse the entire diff.
+  pub fn parse(&mut self) -> IoResult<()> {
     let mut line = String::new();
 
     loop {
       line.clear();
 
-      let count = lines.read_line(&mut line)?;
+      let count = self.reader.read_line(&mut line)?;
       if count == 0 {
         // We have reached end-of-file.
         break Ok(())
@@ -304,14 +304,6 @@ impl Parser {
     &self.diffs
   }
 }
-
-impl Default for Parser {
-  #[inline]
-  fn default() -> Self {
-    Self::new()
-  }
-}
-
 
 #[cfg(test)]
 mod tests {
@@ -393,8 +385,8 @@ mod tests {
    return 0;
  }"#;
 
-    let mut parser = Parser::new();
-    let () = parser.parse(diff.as_bytes()).unwrap();
+    let mut parser = Parser::new(diff.as_bytes());
+    let () = parser.parse().unwrap();
 
     let diffs = parser.diffs();
     assert_eq!(diffs.len(), 1);
@@ -426,8 +418,8 @@ mod tests {
 \\ No newline at end of file
 +}"#;
 
-    let mut parser = Parser::new();
-    let () = parser.parse(diff.as_bytes()).unwrap();
+    let mut parser = Parser::new(diff.as_bytes());
+    let () = parser.parse().unwrap();
 
     let diffs = parser.diffs();
     assert_eq!(diffs.len(), 1);
@@ -459,8 +451,8 @@ mod tests {
 +}
 \\ No newline at end of file"#;
 
-    let mut parser = Parser::new();
-    let () = parser.parse(diff.as_bytes()).unwrap();
+    let mut parser = Parser::new(diff.as_bytes());
+    let () = parser.parse().unwrap();
 
     let diffs = parser.diffs();
     assert_eq!(diffs.len(), 1);
@@ -486,8 +478,8 @@ mod tests {
 @@ -0,0 +1 @@
 +main.c"#;
 
-    let mut parser = Parser::new();
-    let () = parser.parse(diff.as_bytes()).unwrap();
+    let mut parser = Parser::new(diff.as_bytes());
+    let () = parser.parse().unwrap();
 
     let diffs = parser.diffs();
     assert_eq!(diffs.len(), 1);
@@ -513,8 +505,8 @@ mod tests {
 @@ -1 +0,0 @@
 -main.c"#;
 
-    let mut parser = Parser::new();
-    let () = parser.parse(diff.as_bytes()).unwrap();
+    let mut parser = Parser::new(diff.as_bytes());
+    let () = parser.parse().unwrap();
 
     let diffs = parser.diffs();
     assert_eq!(diffs.len(), 1);
@@ -546,8 +538,8 @@ mod tests {
    if (argc > 1) {
      fprintf(stderr, "Too many arguments.\n");"#;
 
-    let mut parser = Parser::new();
-    let () = parser.parse(diff.as_bytes()).unwrap();
+    let mut parser = Parser::new(diff.as_bytes());
+    let () = parser.parse().unwrap();
 
     let diffs = parser.diffs();
     assert_eq!(diffs.len(), 1);
