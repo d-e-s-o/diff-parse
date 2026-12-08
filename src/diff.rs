@@ -12,6 +12,14 @@ use std::str::FromStr;
 use crate::lines::Lines;
 
 
+/// Split `text` at its first occurrence of `separator`, dropping the
+/// separator itself.
+fn split_once(text: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
+  let index = text.iter().position(|byte| *byte == separator)?;
+  Some((&text[..index], &text[index + 1..]))
+}
+
+
 /// Check whether a line starts with a character that indicates a line
 /// outside of the actual diff.
 fn is_no_diff_line(line: &str) -> bool {
@@ -288,6 +296,23 @@ impl<R: Read> Parser<R> {
 mod tests {
   use super::*;
 
+
+  /// Check that text is split at its first separator, which is dropped
+  /// in the process.
+  #[test]
+  fn text_splitting() {
+    assert_eq!(
+      split_once(b"-1,2", b','),
+      Some((b"-1".as_slice(), b"2".as_slice()))
+    );
+    assert_eq!(
+      split_once(b",2", b','),
+      Some((b"".as_slice(), b"2".as_slice()))
+    );
+
+    assert_eq!(split_once(b"-12", b','), None);
+    assert_eq!(split_once(b"", b','), None);
+  }
 
   /// Verify that we can recognize a line as being outside of an actual
   /// diff correctly.
