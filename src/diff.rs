@@ -69,6 +69,18 @@ fn parse_range(range: &str) -> Option<(Op, &str, Option<&str>)> {
 }
 
 
+/// Split a hunk header such as "@@ -1,2 +3,4 @@" into the ranges of
+/// the source and the destination file.
+fn parse_hunk_header(line: &str) -> Option<(&str, &str)> {
+  let rest = line.strip_prefix("@@ ")?;
+  let (src_range, rest) = rest.split_once(' ')?;
+  let (dst_range, rest) = rest.split_once(' ')?;
+
+  let terminated = rest.starts_with("@@");
+  terminated.then_some((src_range, dst_range))
+}
+
+
 /// An enumeration of the supported operations in a diff.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Op {
@@ -133,12 +145,7 @@ impl State {
     src: Rc<String>,
     dst: Rc<String>,
   ) -> Option<IoResult<()>> {
-    let rest = line.strip_prefix("@@ ")?;
-    let (src_range, rest) = rest.split_once(' ')?;
-    let (dst_range, rest) = rest.split_once(' ')?;
-    if !rest.starts_with("@@") {
-      return None;
-    }
+    let (src_range, dst_range) = parse_hunk_header(line)?;
     let (op_src, start_src, count_src) = parse_range(src_range)?;
     let (op_dst, start_dst, count_dst) = parse_range(dst_range)?;
 
@@ -385,6 +392,21 @@ mod tests {
     assert_eq!(parse_range("-x,2"), None);
     assert_eq!(parse_range("-1,"), None);
     assert_eq!(parse_range("-1,2,3"), None);
+  }
+
+  /// Make sure a hunk header can be split into the ranges of both
+  /// sides of the change.
+  #[test]
+  fn hunk_header_parsing() {
+    assert_eq!(parse_hunk_header("@@ -1,2 +3,4 @@"), Some(("-1,2", "+3,4")));
+    assert_eq!(
+      parse_hunk_header("@@ -1 +1 @@ int main(void)"),
+      Some(("-1", "+1"))
+    );
+
+    assert_eq!(parse_hunk_header("@@ -1,2 +3,4"), None);
+    assert_eq!(parse_hunk_header("@ -1,2 +3,4 @@"), None);
+    assert_eq!(parse_hunk_header("--- main.c"), None);
   }
 
   /// Test parsing of a very simple one-line-change diff.
