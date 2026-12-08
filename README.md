@@ -5,6 +5,7 @@ diff-parse
 ==========
 
 - [Documentation][docs-rs]
+- [Changelog](CHANGELOG.md)
 
 A crate for parsing unified diffs.
 

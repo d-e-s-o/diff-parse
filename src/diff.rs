@@ -7,7 +7,6 @@ use std::io::Error;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Result as IoResult;
-use std::rc::Rc;
 use std::str::FromStr;
 
 use crate::lines::Lines;
@@ -110,10 +109,10 @@ impl FromStr for Op {
 
 
 /// An object capturing meta data about a diff.
-#[derive(Debug)]
-pub struct File {
+#[derive(Clone, Copy, Debug)]
+pub struct File<'f> {
   /// The file the diff belongs to.
-  pub file: Rc<String>,
+  pub file: &'f str,
   /// Whether the diff adds or removes lines.
   pub op: Op,
   /// The start line of the diff.
@@ -125,7 +124,7 @@ pub struct File {
 
 /// Assemble a [`File`] out of a hunk range and the name of the file the
 /// range is about.
-fn assemble_file(range: HunkRange<'_>, file: Rc<String>, line: &str) -> IoResult<File> {
+fn assemble_file<'f>(range: HunkRange<'_>, file: &'f str, line: &str) -> IoResult<File<'f>> {
   let (op, start, count) = range;
 
   let line_number = start.parse().map_err(|error| {
@@ -189,7 +188,6 @@ pub struct Parser<R> {
   src: String,
   /// The name of the destination file of the diff we are looking at.
   dst: String,
-  diffs: Vec<(File, File)>,
 }
 
 impl<R: Read> Parser<R> {
@@ -201,15 +199,30 @@ impl<R: Read> Parser<R> {
       state: State::Start,
       src: String::new(),
       dst: String::new(),
-      diffs: Vec::new(),
     }
   }
 
-  /// Read and parse the entire diff.
-  pub fn parse(&mut self) -> IoResult<()> {
-    while let Some(line) = self.lines.next_line()? {
-      let line = str::from_utf8(line)
-        .map_err(|error| invalid_data(format!("encountered invalid UTF-8 in line: {error}")))?;
+  /// Retrieve the next diff of the input, described by the ranges the
+  /// source and the destination file occupy in it.
+  ///
+  /// The diff is reported as soon as its header line was read, without
+  /// waiting for the change it announces or for the rest of the input.
+  /// `None` means the input is exhausted.
+  ///
+  /// # Errors
+  ///
+  /// The error kind is `InvalidData` for a line that fits neither the
+  /// state we are in nor as hunk content, for a hunk header carrying
+  /// line numbers too large to be represented, and for any error the
+  /// source reports.
+  pub fn next_diff(&mut self) -> IoResult<Option<(File<'_>, File<'_>)>> {
+    loop {
+      let line = match self.lines.next_line()? {
+        Some(line) => str::from_utf8(line)
+          .map_err(|error| invalid_data(format!("encountered invalid UTF-8 in line: {error}")))?,
+        None => return Ok(None),
+      };
+
       // We simply ignore any empty lines and do not even hand them into
       // the state for further consideration because they cannot change
       // anything.
@@ -242,11 +255,12 @@ impl<R: Read> Parser<R> {
           });
 
           if let Some((src_range, dst_range)) = ranges {
-            let src_file = assemble_file(src_range, Rc::new(self.src.clone()), line)?;
-            let dst_file = assemble_file(dst_range, Rc::new(self.dst.clone()), line)?;
-            let () = self.diffs.push((src_file, dst_file));
+            let src = self.src.as_str();
+            let dst = self.dst.as_str();
+            let src_file = assemble_file(src_range, src, line)?;
+            let dst_file = assemble_file(dst_range, dst, line)?;
             self.state = State::Hdr;
-            continue
+            return Ok(Some((src_file, dst_file)))
           }
 
           if self.state == State::Dst {
@@ -267,21 +281,12 @@ impl<R: Read> Parser<R> {
         },
       }
     }
-
-    Ok(())
-  }
-
-  /// Retrieve all found diffs.
-  pub fn diffs(&self) -> &[(File, File)] {
-    &self.diffs
   }
 }
 
 #[cfg(test)]
 mod tests {
   use super::*;
-
-  use std::ops::Deref as _;
 
 
   /// Verify that we can recognize a line as being outside of an actual
@@ -370,6 +375,28 @@ mod tests {
     assert_eq!(parse_hunk_header("--- main.c"), None);
   }
 
+  /// Verify that a diff is reported before the rest of the input was
+  /// read.
+  #[test]
+  fn early_diff_reporting() {
+    let diff = r#"--- main.c
++++ main.c
+@@ -1 +1 @@
+-main.c
++main.c
+diff --git a/other.c b/other.c
+--- a/other.c
+Here was a hunk header, once.
+"#;
+
+    let mut parser = Parser::new(diff.as_bytes());
+    let (src, _dst) = parser.next_diff().unwrap().unwrap();
+    assert_eq!(src.file, "main.c");
+
+    let error = parser.next_diff().unwrap_err();
+    assert!(error.to_string().contains("unexpected line"));
+  }
+
   /// Test parsing of a very simple one-line-change diff.
   #[test]
   fn parse_simple_diff() {
@@ -386,21 +413,56 @@ mod tests {
  }"#;
 
     let mut parser = Parser::new(diff.as_bytes());
-    let () = parser.parse().unwrap();
-
-    let diffs = parser.diffs();
-    assert_eq!(diffs.len(), 1);
-
-    let (src, dst) = &diffs[0];
-    assert_eq!(src.file.deref(), "main.c");
+    let (src, dst) = parser.next_diff().unwrap().unwrap();
+    assert_eq!(src.file, "main.c");
     assert_eq!(src.op, Op::Sub);
     assert_eq!(src.line, 6);
     assert_eq!(src.count, 6);
 
-    assert_eq!(dst.file.deref(), "main.c");
+    assert_eq!(dst.file, "main.c");
     assert_eq!(dst.op, Op::Add);
     assert_eq!(dst.line, 6);
     assert_eq!(dst.count, 6);
+
+    assert!(parser.next_diff().unwrap().is_none());
+  }
+
+  /// Check that hunks are reported in the order they appear in, each of
+  /// them with the name of the file it belongs to.
+  #[test]
+  fn hunks_are_reported_in_order() {
+    let diff = r#"diff --git a/one.c b/one.c
+--- a/one.c
++++ b/one.c
+@@ -1 +1 @@
+-one
++ONE
+@@ -9 +9 @@
+-nine
++NINE
+diff --git a/two.c b/two.c
+--- a/two.c
++++ b/two.c
+@@ -1 +1 @@
+-two
++TWO
+"#;
+
+    let mut parser = Parser::new(diff.as_bytes());
+    let mut reported = Vec::new();
+
+    while let Some((src, dst)) = parser.next_diff().unwrap() {
+      let name = format!("{} {} {}", src.file, dst.file, src.line);
+      reported.push(name);
+    }
+    assert_eq!(
+      reported,
+      [
+        "a/one.c b/one.c 1",
+        "a/one.c b/one.c 9",
+        "a/two.c b/two.c 1"
+      ]
+    );
   }
 
   /// Test that we can parse a diff emitted by git if a file's trailing
@@ -419,21 +481,18 @@ mod tests {
 +}"#;
 
     let mut parser = Parser::new(diff.as_bytes());
-    let () = parser.parse().unwrap();
-
-    let diffs = parser.diffs();
-    assert_eq!(diffs.len(), 1);
-
-    let (src, dst) = &diffs[0];
-    assert_eq!(src.file.deref(), "main.c");
+    let (src, dst) = parser.next_diff().unwrap().unwrap();
+    assert_eq!(src.file, "main.c");
     assert_eq!(src.op, Op::Sub);
     assert_eq!(src.line, 8);
     assert_eq!(src.count, 4);
 
-    assert_eq!(dst.file.deref(), "main.c");
+    assert_eq!(dst.file, "main.c");
     assert_eq!(dst.op, Op::Add);
     assert_eq!(dst.line, 8);
     assert_eq!(dst.count, 4);
+
+    assert!(parser.next_diff().unwrap().is_none());
   }
 
   /// Test that we can parse a diff emitted by git if a file's trailing
@@ -452,21 +511,18 @@ mod tests {
 \\ No newline at end of file"#;
 
     let mut parser = Parser::new(diff.as_bytes());
-    let () = parser.parse().unwrap();
-
-    let diffs = parser.diffs();
-    assert_eq!(diffs.len(), 1);
-
-    let (src, dst) = &diffs[0];
-    assert_eq!(src.file.deref(), "main.c");
+    let (src, dst) = parser.next_diff().unwrap().unwrap();
+    assert_eq!(src.file, "main.c");
     assert_eq!(src.op, Op::Sub);
     assert_eq!(src.line, 8);
     assert_eq!(src.count, 4);
 
-    assert_eq!(dst.file.deref(), "main.c");
+    assert_eq!(dst.file, "main.c");
     assert_eq!(dst.op, Op::Add);
     assert_eq!(dst.line, 8);
     assert_eq!(dst.count, 4);
+
+    assert!(parser.next_diff().unwrap().is_none());
   }
 
   /// Test that we can parse a diff adding a file with a single line."""
@@ -479,21 +535,18 @@ mod tests {
 +main.c"#;
 
     let mut parser = Parser::new(diff.as_bytes());
-    let () = parser.parse().unwrap();
-
-    let diffs = parser.diffs();
-    assert_eq!(diffs.len(), 1);
-
-    let (src, dst) = &diffs[0];
-    assert_eq!(src.file.deref(), "/dev/null");
+    let (src, dst) = parser.next_diff().unwrap().unwrap();
+    assert_eq!(src.file, "/dev/null");
     assert_eq!(src.op, Op::Sub);
     assert_eq!(src.line, 0);
     assert_eq!(src.count, 0);
 
-    assert_eq!(dst.file.deref(), "main.c");
+    assert_eq!(dst.file, "main.c");
     assert_eq!(dst.op, Op::Add);
     assert_eq!(dst.line, 1);
     assert_eq!(dst.count, 1);
+
+    assert!(parser.next_diff().unwrap().is_none());
   }
 
   /// Test that we can parse a diff removing a file with a single line.
@@ -506,21 +559,18 @@ mod tests {
 -main.c"#;
 
     let mut parser = Parser::new(diff.as_bytes());
-    let () = parser.parse().unwrap();
-
-    let diffs = parser.diffs();
-    assert_eq!(diffs.len(), 1);
-
-    let (src, dst) = &diffs[0];
-    assert_eq!(src.file.deref(), "main.c");
+    let (src, dst) = parser.next_diff().unwrap().unwrap();
+    assert_eq!(src.file, "main.c");
     assert_eq!(src.op, Op::Sub);
     assert_eq!(src.line, 1);
     assert_eq!(src.count, 1);
 
-    assert_eq!(dst.file.deref(), "/dev/null");
+    assert_eq!(dst.file, "/dev/null");
     assert_eq!(dst.op, Op::Add);
     assert_eq!(dst.line, 0);
     assert_eq!(dst.count, 0);
+
+    assert!(parser.next_diff().unwrap().is_none());
   }
 
   /// Verify that we can parse a diff containing an empty line.
@@ -539,20 +589,17 @@ mod tests {
      fprintf(stderr, "Too many arguments.\n");"#;
 
     let mut parser = Parser::new(diff.as_bytes());
-    let () = parser.parse().unwrap();
-
-    let diffs = parser.diffs();
-    assert_eq!(diffs.len(), 1);
-
-    let (src, dst) = &diffs[0];
-    assert_eq!(src.file.deref(), "main.c");
+    let (src, dst) = parser.next_diff().unwrap().unwrap();
+    assert_eq!(src.file, "main.c");
     assert_eq!(src.op, Op::Sub);
     assert_eq!(src.line, 1);
     assert_eq!(src.count, 6);
 
-    assert_eq!(dst.file.deref(), "main.c");
+    assert_eq!(dst.file, "main.c");
     assert_eq!(dst.op, Op::Add);
     assert_eq!(dst.line, 1);
     assert_eq!(dst.count, 6);
+
+    assert!(parser.next_diff().unwrap().is_none());
   }
 }
