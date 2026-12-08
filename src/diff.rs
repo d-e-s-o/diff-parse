@@ -263,12 +263,6 @@ impl<R: Read> Parser<R> {
         None => return Ok(None),
       };
 
-      // TODO: The line helpers work with bytes, but nothing is ready
-      //       for a line that is not text yet, so one still ends the
-      //       stream here.
-      let _text = str::from_utf8(line)
-        .map_err(|error| invalid_data(format!("encountered invalid UTF-8 in line: {error}")))?;
-
       // We simply ignore any empty lines and do not even hand them into
       // the state for further consideration because they cannot change
       // anything.
@@ -695,5 +689,36 @@ diff --git a/two.c b/two.c
     assert_eq!(dst.count, 6);
 
     assert!(parser.next_diff().unwrap().is_none());
+  }
+
+  /// Verify that hunk content which is not valid UTF-8 does not keep a
+  /// diff from being reported.
+  #[test]
+  fn non_utf8_hunk_content() {
+    let diff = b"--- main.c
++++ main.c
+@@ -1 +1 @@
+-\xff\xfe
++world
+";
+
+    let mut parser = Parser::new(diff.as_slice());
+    let (src, _dst) = parser.next_diff().unwrap().unwrap();
+    assert_eq!((src.file, src.line, src.count), ("main.c", 1, 1));
+    assert!(parser.next_diff().unwrap().is_none());
+  }
+
+  /// Check that a file name that is not valid UTF-8 is reported as
+  /// error.
+  #[test]
+  fn non_utf8_file_name() {
+    let diff = b"--- main\xff.c
++++ main\xff.c
+@@ -1 +1 @@
+";
+
+    let mut parser = Parser::new(diff.as_slice());
+    let error = parser.next_diff().unwrap_err();
+    assert!(error.to_string().contains("invalid UTF-8 in file name"));
   }
 }
