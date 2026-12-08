@@ -52,9 +52,15 @@ fn is_numeric(text: &str) -> bool {
 }
 
 
+/// One side of a hunk header: the operation it announces, the line it
+/// starts at, and the number of lines it covers, which a single line
+/// may leave out.
+type HunkRange<'a> = (Op, &'a str, Option<&'a str>);
+
+
 /// Split a hunk range such as "-123,45" into its operation, start
 /// line, and optional line count.
-fn parse_range(range: &str) -> Option<(Op, &str, Option<&str>)> {
+fn parse_range(range: &str) -> Option<HunkRange<'_>> {
   let (op, rest) = match range.as_bytes().first()? {
     b'+' => (Op::Add, &range[1..]),
     b'-' => (Op::Sub, &range[1..]),
