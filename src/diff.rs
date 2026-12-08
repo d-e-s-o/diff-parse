@@ -125,7 +125,7 @@ pub struct File {
 
 /// Assemble a [`File`] out of a hunk range and the name of the file the
 /// range is about.
-fn assemble_file(range: HunkRange<'_>, file: &Rc<String>, line: &str) -> IoResult<File> {
+fn assemble_file(range: HunkRange<'_>, file: Rc<String>, line: &str) -> IoResult<File> {
   let (op, start, count) = range;
 
   let line_number = start.parse().map_err(|error| {
@@ -142,7 +142,7 @@ fn assemble_file(range: HunkRange<'_>, file: &Rc<String>, line: &str) -> IoResul
   })?;
 
   let file = File {
-    file: Rc::clone(file),
+    file,
     op,
     line: line_number,
     count,
@@ -152,7 +152,7 @@ fn assemble_file(range: HunkRange<'_>, file: &Rc<String>, line: &str) -> IoResul
 
 /// Compose the error reported for a line that does not fit the state we
 /// are in.
-fn unexpected_line(line: &str, state: &State) -> Error {
+fn unexpected_line(line: &str, state: State) -> Error {
   invalid_data(format!(
     r#"encountered unexpected line: "{line}" (state: {state:?})"#
   ))
@@ -160,122 +160,16 @@ fn unexpected_line(line: &str, state: &State) -> Error {
 
 
 /// An enumeration of all the states our parser can be in.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum State {
   /// The state when we expect a new file to start.
   Start,
   /// The state after we parsed the source file header part.
-  Src { src: Rc<String> },
+  Src,
   /// The state after we parsed the destination file header part.
-  Dst { src: Rc<String>, dst: Rc<String> },
+  Dst,
   /// The state after we parsed the entire header.
-  Hdr { src: Rc<String>, dst: Rc<String> },
-}
-
-impl State {
-  /// A helper function advancing `self` to another state.
-  fn advance(&mut self, state: State) -> Option<IoResult<()>> {
-    *self = state;
-    Some(Ok(()))
-  }
-
-  /// Try parsing a line containing information about the changed lines.
-  fn parse_head(
-    &mut self,
-    diffs: &mut Vec<(File, File)>,
-    line: &str,
-    src: Rc<String>,
-    dst: Rc<String>,
-  ) -> Option<IoResult<()>> {
-    let (src_range, dst_range) = parse_hunk_header(line)?;
-    let src_range = parse_range(src_range)?;
-    let dst_range = parse_range(dst_range)?;
-
-    let mut parse = || -> IoResult<()> {
-      let src_file = assemble_file(src_range, &src, line)?;
-      let dst_file = assemble_file(dst_range, &dst, line)?;
-      diffs.push((src_file, dst_file));
-      Ok(())
-    };
-
-    if let Err(error) = parse() {
-      return Some(Err(error))
-    }
-    self.advance(Self::Hdr { src, dst })
-  }
-
-  /// Try parsing a line containing the source file.
-  fn parse_src(&mut self, line: &str) -> Option<IoResult<()>> {
-    let src = parse_file_name(line, "---")?;
-
-    self.advance(Self::Src {
-      src: Rc::new(src.to_owned()),
-    })
-  }
-
-  /// Try parsing a line containing the destination file.
-  fn parse_dst(&mut self, line: &str, src: Rc<String>) -> Option<IoResult<()>> {
-    let dst = parse_file_name(line, "+++")?;
-
-    self.advance(Self::Dst {
-      src,
-      dst: Rc::new(dst.to_owned()),
-    })
-  }
-
-  /// Try matching a line that contains no actual diff.
-  fn match_no_diff(&mut self, line: &str) -> Option<IoResult<()>> {
-    is_no_diff_line(line).then_some(Ok(()))
-  }
-
-  /// Try matching an actual diff line.
-  fn match_diff(&mut self, line: &str) -> Option<IoResult<()>> {
-    is_diff_line(line).then_some(Ok(()))
-  }
-
-  /// Try matching a line not from an actual diff that indicates the
-  /// start of a new file.
-  fn restart(&mut self, line: &str) -> Option<IoResult<()>> {
-    is_no_diff_line(line).then_some(())?;
-    self.advance(Self::Start)
-  }
-
-  fn parse(&mut self, diffs: &mut Vec<(File, File)>, line: &str) -> IoResult<()> {
-    /// Check and evaluate the result of a parser function.
-    macro_rules! check {
-      ($result:expr) => {
-        match $result {
-          // The parser did not match. Continue with the next one.
-          None => (),
-          // The parser matched and then either continued parsing
-          // successfully or produced an error. Short circuit in both cases
-          // to bubble up the result.
-          Some(result) => return result,
-        }
-      };
-    }
-
-    // This clone is a mere bump of two `Rc` counts, at most.
-    match self.clone() {
-      State::Start => {
-        check!(self.parse_src(line));
-        check!(self.match_no_diff(line));
-      },
-      State::Src { src } => {
-        check!(self.parse_dst(line, src));
-      },
-      State::Dst { src, dst } => {
-        check!(self.parse_head(diffs, line, src, dst));
-      },
-      State::Hdr { src, dst } => {
-        check!(self.match_diff(line));
-        check!(self.parse_head(diffs, line, src, dst));
-        check!(self.restart(line));
-      },
-    };
-
-    Err(unexpected_line(line, self))
-  }
+  Hdr,
 }
 
 
@@ -291,6 +185,10 @@ pub struct Parser<R> {
   /// The lines of the diff we are reading.
   lines: Lines<R>,
   state: State,
+  /// The name of the source file of the diff we are looking at.
+  src: String,
+  /// The name of the destination file of the diff we are looking at.
+  dst: String,
   diffs: Vec<(File, File)>,
 }
 
@@ -301,6 +199,8 @@ impl<R: Read> Parser<R> {
     Self {
       lines: Lines::new(reader),
       state: State::Start,
+      src: String::new(),
+      dst: String::new(),
       diffs: Vec::new(),
     }
   }
@@ -313,8 +213,58 @@ impl<R: Read> Parser<R> {
       // We simply ignore any empty lines and do not even hand them into
       // the state for further consideration because they cannot change
       // anything.
-      if !line.is_empty() {
-        let () = self.state.parse(&mut self.diffs, line)?;
+      if line.is_empty() {
+        continue
+      }
+
+      match self.state {
+        State::Start => {
+          if let Some(name) = parse_file_name(line, "---") {
+            let () = self.src.clear();
+            let () = self.src.push_str(name);
+            self.state = State::Src;
+          } else if !is_no_diff_line(line) {
+            return Err(unexpected_line(line, self.state))
+          }
+        },
+        State::Src => {
+          if let Some(name) = parse_file_name(line, "+++") {
+            let () = self.dst.clear();
+            let () = self.dst.push_str(name);
+            self.state = State::Dst;
+          } else {
+            return Err(unexpected_line(line, self.state))
+          }
+        },
+        State::Dst | State::Hdr => {
+          let ranges = parse_hunk_header(line).and_then(|(src_range, dst_range)| {
+            Some((parse_range(src_range)?, parse_range(dst_range)?))
+          });
+
+          if let Some((src_range, dst_range)) = ranges {
+            let src_file = assemble_file(src_range, Rc::new(self.src.clone()), line)?;
+            let dst_file = assemble_file(dst_range, Rc::new(self.dst.clone()), line)?;
+            let () = self.diffs.push((src_file, dst_file));
+            self.state = State::Hdr;
+            continue
+          }
+
+          if self.state == State::Dst {
+            // Nothing but a hunk header fits between a "+++" line and
+            // the change it announces.
+            return Err(unexpected_line(line, self.state))
+          }
+          if is_diff_line(line) {
+            // Content of the hunk we are in, which holds nothing we are
+            // after.
+          } else if is_no_diff_line(line) {
+            // The file's diff is over. Whatever this line is, it may
+            // start the next one.
+            self.state = State::Start;
+          } else {
+            return Err(unexpected_line(line, self.state))
+          }
+        },
       }
     }
 
