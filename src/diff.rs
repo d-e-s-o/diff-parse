@@ -123,6 +123,34 @@ pub struct File {
 }
 
 
+/// Assemble a [`File`] out of a hunk range and the name of the file the
+/// range is about.
+fn assemble_file(range: HunkRange<'_>, file: &Rc<String>, line: &str) -> IoResult<File> {
+  let (op, start, count) = range;
+
+  let line_number = start.parse().map_err(|error| {
+    invalid_data(format!(
+      r#"failed to parse start line number in line: "{line}": {error}"#
+    ))
+  })?;
+  // Because a diff header might not contain counts if only a single
+  // line is affected, we provide the default "1" here.
+  let count = count.unwrap_or("1").parse().map_err(|error| {
+    invalid_data(format!(
+      r#"failed to parse line count in line: "{line}": {error}"#
+    ))
+  })?;
+
+  let file = File {
+    file: Rc::clone(file),
+    op,
+    line: line_number,
+    count,
+  };
+  Ok(file)
+}
+
+
 /// An enumeration of all the states our parser can be in.
 #[derive(Clone, Debug)]
 enum State {
@@ -152,44 +180,15 @@ impl State {
     dst: Rc<String>,
   ) -> Option<IoResult<()>> {
     let (src_range, dst_range) = parse_hunk_header(line)?;
-    let (op_src, start_src, count_src) = parse_range(src_range)?;
-    let (op_dst, start_dst, count_dst) = parse_range(dst_range)?;
+    let src_range = parse_range(src_range)?;
+    let dst_range = parse_range(dst_range)?;
 
     let mut parse = || -> IoResult<()> {
-      let src_file = File {
-        file: src.clone(),
-        op: op_src,
-        line: start_src.parse().map_err(|error| {
-          invalid_data(format!(
-            r#"failed to parse start line number in line: "{line}": {error}"#
-          ))
-        })?,
-        // Because a diff header might not contain counts if only a
-        // single line is affected, we provide the default "1" here.
-        count: count_src.unwrap_or("1").parse().map_err(|error| {
-          invalid_data(format!(
-            r#"failed to parse line count in line: "{line}": {error}"#
-          ))
-        })?,
-      };
-      let dst_file = File {
-        file: dst.clone(),
-        op: op_dst,
-        line: start_dst.parse().map_err(|error| {
-          invalid_data(format!(
-            r#"failed to parse start line number in line: "{line}": {error}"#
-          ))
-        })?,
-        count: count_dst.unwrap_or("1").parse().map_err(|error| {
-          invalid_data(format!(
-            r#"failed to parse line count in line: "{line}": {error}"#
-          ))
-        })?,
-      };
+      let src_file = assemble_file(src_range, &src, line)?;
+      let dst_file = assemble_file(dst_range, &dst, line)?;
       diffs.push((src_file, dst_file));
       Ok(())
     };
-
 
     if let Err(error) = parse() {
       return Some(Err(error))
