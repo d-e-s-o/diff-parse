@@ -150,6 +150,14 @@ fn assemble_file(range: HunkRange<'_>, file: &Rc<String>, line: &str) -> IoResul
   Ok(file)
 }
 
+/// Compose the error reported for a line that does not fit the state we
+/// are in.
+fn unexpected_line(line: &str, state: &State) -> Error {
+  invalid_data(format!(
+    r#"encountered unexpected line: "{line}" (state: {state:?})"#
+  ))
+}
+
 
 /// An enumeration of all the states our parser can be in.
 #[derive(Clone, Debug)]
@@ -266,9 +274,7 @@ impl State {
       },
     };
 
-    Err(invalid_data(format!(
-      r#"encountered unexpected line: "{line}" (state: {self:?})"#
-    )))
+    Err(unexpected_line(line, self))
   }
 }
 
