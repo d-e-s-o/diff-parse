@@ -59,6 +59,20 @@ fn is_numeric(text: &str) -> bool {
 }
 
 
+/// Spell the number a sequence of ASCII digits stands for, reporting
+/// `None` for anything that is not a number or does not fit.
+fn parse_number(digits: &[u8]) -> Option<usize> {
+  if digits.is_empty() {
+    return None
+  }
+
+  digits.iter().try_fold(0usize, |number, digit| {
+    let digit = digit.checked_sub(b'0')?;
+    number.checked_mul(10)?.checked_add(usize::from(digit))
+  })
+}
+
+
 /// One side of a hunk header: the operation it announces, the line it
 /// starts at, and the number of lines it covers, which a single line
 /// may leave out.
@@ -369,6 +383,20 @@ mod tests {
     assert!(!is_numeric("4.2"));
     // Non-ASCII digits are not accepted.
     assert!(!is_numeric("\u{0661}"));
+  }
+
+  /// Check that a sequence of digits spells the number it stands for.
+  #[test]
+  fn number_parsing() {
+    assert_eq!(parse_number(b"0"), Some(0));
+    assert_eq!(parse_number(b"42"), Some(42));
+    assert_eq!(parse_number(b"007"), Some(7));
+
+    assert_eq!(parse_number(b""), None);
+    assert_eq!(parse_number(b"+42"), None);
+    assert_eq!(parse_number(b"4.2"), None);
+    // A number we cannot represent is no number at all.
+    assert_eq!(parse_number(b"99999999999999999999999"), None);
   }
 
   /// Make sure that a hunk range can be split up correctly.
