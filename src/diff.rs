@@ -8,6 +8,7 @@ use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Result as IoResult;
 use std::str::FromStr;
+use std::str::Utf8Error;
 
 use crate::lines::Lines;
 
@@ -22,9 +23,8 @@ fn split_once(text: &[u8], separator: u8) -> Option<(&[u8], &[u8])> {
 
 /// Check whether a line starts with a character that indicates a line
 /// outside of the actual diff.
-fn is_no_diff_line(line: &str) -> bool {
+fn is_no_diff_line(line: &[u8]) -> bool {
   line
-    .as_bytes()
     .first()
     .is_some_and(|byte| !matches!(byte, b'+' | b'-' | b' '))
 }
@@ -32,30 +32,38 @@ fn is_no_diff_line(line: &str) -> bool {
 
 /// Check whether a line belongs to a hunk, as opposed to describing
 /// the diff around it.
-fn is_diff_line(line: &str) -> bool {
+fn is_diff_line(line: &[u8]) -> bool {
   // Aside from '+' and '-' we have a "continuation" character ('\') in
   // here which essentially just indicates a line that is being ignored.
   // This character is used (in conjunction with the string "No newline
   // at end of file") to indicate that a newline symbol at the end of a
   // file is added or removed, for instance.
-  matches!(line.as_bytes().first(), Some(b'+' | b'-' | b' ' | b'\\'))
+  matches!(line.first(), Some(b'+' | b'-' | b' ' | b'\\'))
 }
 
 
 /// Extract the file name from a header line that starts with `prefix`.
-fn parse_file_name<'s>(line: &'s str, prefix: &str) -> Option<&'s str> {
-  let rest = line.strip_prefix(prefix)?.trim_start_matches([' ', '\t']);
-  let file = match rest.find([' ', '\t']) {
-    Some(index) => &rest[..index],
-    None => rest,
-  };
+fn parse_file_name<'l>(line: &'l [u8], prefix: &[u8]) -> Option<&'l [u8]> {
+  let rest = line.strip_prefix(prefix)?;
+  // The name is delimited by white space on both sides: it may be
+  // preceded by more of the marker and be followed by a timestamp.
+  let start = rest
+    .iter()
+    .position(|byte| !matches!(byte, b' ' | b'\t'))
+    .unwrap_or(rest.len());
+  let end = rest[start..]
+    .iter()
+    .position(|byte| matches!(byte, b' ' | b'\t'))
+    .unwrap_or(rest.len() - start);
+
+  let file = &rest[start..start + end];
   (!file.is_empty()).then_some(file)
 }
 
 
 /// Check whether the text consists of one or more ASCII digits.
-fn is_numeric(text: &str) -> bool {
-  !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit())
+fn is_numeric(text: &[u8]) -> bool {
+  !text.is_empty() && text.iter().all(u8::is_ascii_digit)
 }
 
 
@@ -76,18 +84,18 @@ fn parse_number(digits: &[u8]) -> Option<usize> {
 /// One side of a hunk header: the operation it announces, the line it
 /// starts at, and the number of lines it covers, which a single line
 /// may leave out.
-type HunkRange<'a> = (Op, &'a str, Option<&'a str>);
+type HunkRange<'a> = (Op, &'a [u8], Option<&'a [u8]>);
 
 
 /// Split a hunk range such as "-123,45" into its operation, start
 /// line, and optional line count.
-fn parse_range(range: &str) -> Option<HunkRange<'_>> {
-  let (op, rest) = match range.as_bytes().first()? {
+fn parse_range(range: &[u8]) -> Option<HunkRange<'_>> {
+  let (op, rest) = match *range.first()? {
     b'+' => (Op::Add, &range[1..]),
     b'-' => (Op::Sub, &range[1..]),
     _ => return None,
   };
-  let (start, count) = match rest.split_once(',') {
+  let (start, count) = match split_once(rest, b',') {
     Some((start, count)) => (start, Some(count)),
     None => (rest, None),
   };
@@ -98,12 +106,12 @@ fn parse_range(range: &str) -> Option<HunkRange<'_>> {
 
 /// Split a hunk header such as "@@ -1,2 +3,4 @@" into the ranges of
 /// the source and the destination file.
-fn parse_hunk_header(line: &str) -> Option<(&str, &str)> {
-  let rest = line.strip_prefix("@@ ")?;
-  let (src_range, rest) = rest.split_once(' ')?;
-  let (dst_range, rest) = rest.split_once(' ')?;
+fn parse_hunk_header(line: &[u8]) -> Option<(&[u8], &[u8])> {
+  let rest = line.strip_prefix(b"@@ ")?;
+  let (src_range, rest) = split_once(rest, b' ')?;
+  let (dst_range, rest) = split_once(rest, b' ')?;
 
-  let terminated = rest.starts_with("@@");
+  let terminated = rest.starts_with(b"@@");
   terminated.then_some((src_range, dst_range))
 }
 
@@ -146,20 +154,20 @@ pub struct File<'f> {
 
 /// Assemble a [`File`] out of a hunk range and the name of the file the
 /// range is about.
-fn assemble_file<'f>(range: HunkRange<'_>, file: &'f str, line: &str) -> IoResult<File<'f>> {
+fn assemble_file<'f>(range: HunkRange<'_>, file: &'f str, line: &[u8]) -> IoResult<File<'f>> {
   let (op, start, count) = range;
 
-  let line_number = start.parse().map_err(|error| {
+  let line_number = parse_number(start).ok_or_else(|| {
+    let line = String::from_utf8_lossy(line);
     invalid_data(format!(
-      r#"failed to parse start line number in line: "{line}": {error}"#
+      r#"failed to parse start line number in line: "{line}"#
     ))
   })?;
   // Because a diff header might not contain counts if only a single
   // line is affected, we provide the default "1" here.
-  let count = count.unwrap_or("1").parse().map_err(|error| {
-    invalid_data(format!(
-      r#"failed to parse line count in line: "{line}": {error}"#
-    ))
+  let count = parse_number(count.unwrap_or(b"1")).ok_or_else(|| {
+    let line = String::from_utf8_lossy(line);
+    invalid_data(format!(r#"failed to parse line count in line: "{line}"#))
   })?;
 
   let file = File {
@@ -173,9 +181,20 @@ fn assemble_file<'f>(range: HunkRange<'_>, file: &'f str, line: &str) -> IoResul
 
 /// Compose the error reported for a line that does not fit the state we
 /// are in.
-fn unexpected_line(line: &str, state: State) -> Error {
+fn unexpected_line(line: &[u8], state: State) -> Error {
+  let line = String::from_utf8_lossy(line);
   invalid_data(format!(
     r#"encountered unexpected line: "{line}" (state: {state:?})"#
+  ))
+}
+
+
+/// Compose the error reported for a file name that is not valid UTF-8,
+/// the one place our interface insists on text.
+fn invalid_name(name: &[u8], error: Utf8Error) -> Error {
+  let name = String::from_utf8_lossy(name);
+  invalid_data(format!(
+    r#"encountered invalid UTF-8 in file name: "{name}": {error}"#
   ))
 }
 
@@ -240,10 +259,15 @@ impl<R: Read> Parser<R> {
   pub fn next_diff(&mut self) -> IoResult<Option<(File<'_>, File<'_>)>> {
     loop {
       let line = match self.lines.next_line()? {
-        Some(line) => str::from_utf8(line)
-          .map_err(|error| invalid_data(format!("encountered invalid UTF-8 in line: {error}")))?,
+        Some(line) => line,
         None => return Ok(None),
       };
+
+      // TODO: The line helpers work with bytes, but nothing is ready
+      //       for a line that is not text yet, so one still ends the
+      //       stream here.
+      let _text = str::from_utf8(line)
+        .map_err(|error| invalid_data(format!("encountered invalid UTF-8 in line: {error}")))?;
 
       // We simply ignore any empty lines and do not even hand them into
       // the state for further consideration because they cannot change
@@ -254,7 +278,8 @@ impl<R: Read> Parser<R> {
 
       match self.state {
         State::Start => {
-          if let Some(name) = parse_file_name(line, "---") {
+          if let Some(name) = parse_file_name(line, b"---") {
+            let name = str::from_utf8(name).map_err(|error| invalid_name(name, error))?;
             let () = self.src.clear();
             let () = self.src.push_str(name);
             self.state = State::Src;
@@ -263,7 +288,8 @@ impl<R: Read> Parser<R> {
           }
         },
         State::Src => {
-          if let Some(name) = parse_file_name(line, "+++") {
+          if let Some(name) = parse_file_name(line, b"+++") {
+            let name = str::from_utf8(name).map_err(|error| invalid_name(name, error))?;
             let () = self.dst.clear();
             let () = self.dst.push_str(name);
             self.state = State::Dst;
@@ -332,57 +358,66 @@ mod tests {
   /// diff correctly.
   #[test]
   fn no_diff_line_detection() {
-    assert!(is_no_diff_line("@@ -1 +1 @@"));
-    assert!(is_no_diff_line("\\ No newline at end of file"));
-    assert!(is_no_diff_line("\t"));
-    assert!(is_no_diff_line("\u{a0}"));
+    assert!(is_no_diff_line(b"@@ -1 +1 @@"));
+    assert!(is_no_diff_line(b"\\ No newline at end of file"));
+    assert!(is_no_diff_line(b"\t"));
+    assert!(is_no_diff_line("\u{a0}".as_bytes()));
 
-    assert!(!is_no_diff_line("+added"));
-    assert!(!is_no_diff_line("-removed"));
-    assert!(!is_no_diff_line(" context"));
-    assert!(!is_no_diff_line(""));
+    assert!(!is_no_diff_line(b"+added"));
+    assert!(!is_no_diff_line(b"-removed"));
+    assert!(!is_no_diff_line(b" context"));
+    assert!(!is_no_diff_line(b""));
   }
 
   /// Verify that hunk content is told apart from lines describing it.
   #[test]
   fn diff_line_detection() {
-    assert!(is_diff_line("+added"));
-    assert!(is_diff_line("-removed"));
-    assert!(is_diff_line(" context"));
-    assert!(is_diff_line("\\ No newline at end of file"));
+    assert!(is_diff_line(b"+added"));
+    assert!(is_diff_line(b"-removed"));
+    assert!(is_diff_line(b" context"));
+    assert!(is_diff_line(b"\\ No newline at end of file"));
 
-    assert!(!is_diff_line("@@ -1,2 +3,4 @@"));
-    assert!(!is_diff_line("diff --git a/main.c b/main.c"));
-    assert!(!is_diff_line(""));
+    assert!(!is_diff_line(b"@@ -1,2 +3,4 @@"));
+    assert!(!is_diff_line(b"diff --git a/main.c b/main.c"));
+    assert!(!is_diff_line(b""));
   }
 
   /// Check that we can parse a header line containing a file name.
   #[test]
   fn file_name_parsing() {
-    assert_eq!(parse_file_name("--- main.c", "---"), Some("main.c"));
-    assert_eq!(parse_file_name("+++/dev/null", "+++"), Some("/dev/null"));
-    assert_eq!(parse_file_name("+++\tmain.c", "+++"), Some("main.c"));
     assert_eq!(
-      parse_file_name("--- main.c timestamp", "---"),
-      Some("main.c")
+      parse_file_name(b"--- main.c", b"---"),
+      Some(b"main.c".as_slice())
+    );
+    assert_eq!(
+      parse_file_name(b"+++/dev/null", b"+++"),
+      Some(b"/dev/null".as_slice())
+    );
+    assert_eq!(
+      parse_file_name(b"+++\tmain.c", b"+++"),
+      Some(b"main.c".as_slice())
+    );
+    assert_eq!(
+      parse_file_name(b"--- main.c timestamp", b"---"),
+      Some(b"main.c".as_slice())
     );
 
-    assert_eq!(parse_file_name("---", "---"), None);
-    assert_eq!(parse_file_name("---   ", "---"), None);
-    assert_eq!(parse_file_name("+++ main.c", "---"), None);
+    assert_eq!(parse_file_name(b"---", b"---"), None);
+    assert_eq!(parse_file_name(b"---   ", b"---"), None);
+    assert_eq!(parse_file_name(b"+++ main.c", b"---"), None);
   }
 
   /// Test that we can correctly detect a numeric value.
   #[test]
   fn numeric_text_detection() {
-    assert!(is_numeric("0"));
-    assert!(is_numeric("42"));
+    assert!(is_numeric(b"0"));
+    assert!(is_numeric(b"42"));
 
-    assert!(!is_numeric(""));
-    assert!(!is_numeric("+42"));
-    assert!(!is_numeric("4.2"));
+    assert!(!is_numeric(b""));
+    assert!(!is_numeric(b"+42"));
+    assert!(!is_numeric(b"4.2"));
     // Non-ASCII digits are not accepted.
-    assert!(!is_numeric("\u{0661}"));
+    assert!(!is_numeric("\u{0661}".as_bytes()));
   }
 
   /// Check that a sequence of digits spells the number it stands for.
@@ -402,30 +437,36 @@ mod tests {
   /// Make sure that a hunk range can be split up correctly.
   #[test]
   fn hunk_range_parsing() {
-    assert_eq!(parse_range("-6,6"), Some((Op::Sub, "6", Some("6"))));
-    assert_eq!(parse_range("+1"), Some((Op::Add, "1", None)));
-    assert_eq!(parse_range("-0,0"), Some((Op::Sub, "0", Some("0"))));
+    let six = b"6".as_slice();
+    let zero = b"0".as_slice();
 
-    assert_eq!(parse_range(""), None);
-    assert_eq!(parse_range("*1,2"), None);
-    assert_eq!(parse_range("-x,2"), None);
-    assert_eq!(parse_range("-1,"), None);
-    assert_eq!(parse_range("-1,2,3"), None);
+    assert_eq!(parse_range(b"-6,6"), Some((Op::Sub, six, Some(six))));
+    assert_eq!(parse_range(b"+1"), Some((Op::Add, b"1".as_slice(), None)));
+    assert_eq!(parse_range(b"-0,0"), Some((Op::Sub, zero, Some(zero))));
+
+    assert_eq!(parse_range(b""), None);
+    assert_eq!(parse_range(b"*1,2"), None);
+    assert_eq!(parse_range(b"-x,2"), None);
+    assert_eq!(parse_range(b"-1,"), None);
+    assert_eq!(parse_range(b"-1,2,3"), None);
   }
 
   /// Make sure a hunk header can be split into the ranges of both
   /// sides of the change.
   #[test]
   fn hunk_header_parsing() {
-    assert_eq!(parse_hunk_header("@@ -1,2 +3,4 @@"), Some(("-1,2", "+3,4")));
     assert_eq!(
-      parse_hunk_header("@@ -1 +1 @@ int main(void)"),
-      Some(("-1", "+1"))
+      parse_hunk_header(b"@@ -1,2 +3,4 @@"),
+      Some((b"-1,2".as_slice(), b"+3,4".as_slice()))
+    );
+    assert_eq!(
+      parse_hunk_header(b"@@ -1 +1 @@ int main(void)"),
+      Some((b"-1".as_slice(), b"+1".as_slice()))
     );
 
-    assert_eq!(parse_hunk_header("@@ -1,2 +3,4"), None);
-    assert_eq!(parse_hunk_header("@ -1,2 +3,4 @@"), None);
-    assert_eq!(parse_hunk_header("--- main.c"), None);
+    assert_eq!(parse_hunk_header(b"@@ -1,2 +3,4"), None);
+    assert_eq!(parse_hunk_header(b"@ -1,2 +3,4 @@"), None);
+    assert_eq!(parse_hunk_header(b"--- main.c"), None);
   }
 
   /// Verify that a diff is reported before the rest of the input was
