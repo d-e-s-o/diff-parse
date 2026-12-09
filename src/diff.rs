@@ -3,12 +3,16 @@
 
 //! A module for parsing diffs.
 
+use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::io::Error;
 use std::io::ErrorKind;
 use std::io::Read;
 use std::io::Result as IoResult;
+#[cfg(unix)]
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
 use std::str::FromStr;
-use std::str::Utf8Error;
 
 use crate::lines::Lines;
 
@@ -58,6 +62,17 @@ fn parse_file_name<'l>(line: &'l [u8], prefix: &[u8]) -> Option<&'l [u8]> {
 
   let file = &rest[start..start + end];
   (!file.is_empty()).then_some(file)
+}
+
+
+/// Copy the raw bytes of a file name into `name`.
+fn store_name(name: &mut OsString, bytes: &[u8]) {
+  let () = name.clear();
+
+  #[cfg(unix)]
+  let () = name.push(OsStr::from_bytes(bytes));
+  #[cfg(not(unix))]
+  let () = name.push(&*String::from_utf8_lossy(bytes));
 }
 
 
@@ -142,7 +157,7 @@ impl FromStr for Op {
 #[derive(Clone, Copy, Debug)]
 pub struct File<'f> {
   /// The file the diff belongs to.
-  pub file: &'f str,
+  pub file: &'f Path,
   /// Whether the diff adds or removes lines.
   pub op: Op,
   /// The start line of the diff.
@@ -154,7 +169,7 @@ pub struct File<'f> {
 
 /// Assemble a [`File`] out of a hunk range and the name of the file the
 /// range is about.
-fn assemble_file<'f>(range: HunkRange<'_>, file: &'f str, line: &[u8]) -> IoResult<File<'f>> {
+fn assemble_file<'f>(range: HunkRange<'_>, file: &'f Path, line: &[u8]) -> IoResult<File<'f>> {
   let (op, start, count) = range;
 
   let line_number = parse_number(start).ok_or_else(|| {
@@ -189,16 +204,6 @@ fn unexpected_line(line: &[u8], state: State) -> Error {
 }
 
 
-/// Compose the error reported for a file name that is not valid UTF-8,
-/// the one place our interface insists on text.
-fn invalid_name(name: &[u8], error: Utf8Error) -> Error {
-  let name = String::from_utf8_lossy(name);
-  invalid_data(format!(
-    r#"encountered invalid UTF-8 in file name: "{name}": {error}"#
-  ))
-}
-
-
 /// An enumeration of all the states our parser can be in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum State {
@@ -226,9 +231,9 @@ pub struct Parser<R> {
   lines: Lines<R>,
   state: State,
   /// The name of the source file of the diff we are looking at.
-  src: String,
+  src: OsString,
   /// The name of the destination file of the diff we are looking at.
-  dst: String,
+  dst: OsString,
 }
 
 impl<R: Read> Parser<R> {
@@ -238,8 +243,8 @@ impl<R: Read> Parser<R> {
     Self {
       lines: Lines::new(reader),
       state: State::Start,
-      src: String::new(),
-      dst: String::new(),
+      src: OsString::new(),
+      dst: OsString::new(),
     }
   }
 
@@ -273,9 +278,7 @@ impl<R: Read> Parser<R> {
       match self.state {
         State::Start => {
           if let Some(name) = parse_file_name(line, b"---") {
-            let name = str::from_utf8(name).map_err(|error| invalid_name(name, error))?;
-            let () = self.src.clear();
-            let () = self.src.push_str(name);
+            let () = store_name(&mut self.src, name);
             self.state = State::Src;
           } else if !is_no_diff_line(line) {
             return Err(unexpected_line(line, self.state))
@@ -283,9 +286,7 @@ impl<R: Read> Parser<R> {
         },
         State::Src => {
           if let Some(name) = parse_file_name(line, b"+++") {
-            let name = str::from_utf8(name).map_err(|error| invalid_name(name, error))?;
-            let () = self.dst.clear();
-            let () = self.dst.push_str(name);
+            let () = store_name(&mut self.dst, name);
             self.state = State::Dst;
           } else {
             return Err(unexpected_line(line, self.state))
@@ -297,8 +298,8 @@ impl<R: Read> Parser<R> {
           });
 
           if let Some((src_range, dst_range)) = ranges {
-            let src = self.src.as_str();
-            let dst = self.dst.as_str();
+            let src = Path::new(&self.src);
+            let dst = Path::new(&self.dst);
             let src_file = assemble_file(src_range, src, line)?;
             let dst_file = assemble_file(dst_range, dst, line)?;
             self.state = State::Hdr;
@@ -540,7 +541,7 @@ diff --git a/two.c b/two.c
     let mut reported = Vec::new();
 
     while let Some((src, dst)) = parser.next_diff().unwrap() {
-      let name = format!("{} {} {}", src.file, dst.file, src.line);
+      let name = format!("{} {} {}", src.file.display(), dst.file.display(), src.line);
       reported.push(name);
     }
     assert_eq!(
@@ -704,12 +705,12 @@ diff --git a/two.c b/two.c
 
     let mut parser = Parser::new(diff.as_slice());
     let (src, _dst) = parser.next_diff().unwrap().unwrap();
-    assert_eq!((src.file, src.line, src.count), ("main.c", 1, 1));
+    assert_eq!((src.file, src.line, src.count), (Path::new("main.c"), 1, 1));
     assert!(parser.next_diff().unwrap().is_none());
   }
 
-  /// Check that a file name that is not valid UTF-8 is reported as
-  /// error.
+  /// Check that a file name that is not valid UTF-8 is reported all
+  /// the same.
   #[test]
   fn non_utf8_file_name() {
     let diff = b"--- main\xff.c
@@ -718,7 +719,8 @@ diff --git a/two.c b/two.c
 ";
 
     let mut parser = Parser::new(diff.as_slice());
-    let error = parser.next_diff().unwrap_err();
-    assert!(error.to_string().contains("invalid UTF-8 in file name"));
+    let (src, _dst) = parser.next_diff().unwrap().unwrap();
+    assert_eq!(src.file.display().to_string(), "main\u{fffd}.c");
+    assert!(parser.next_diff().unwrap().is_none());
   }
 }
