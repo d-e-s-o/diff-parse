@@ -1,11 +1,23 @@
 [package]
 name = "diff-parse"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 authors = ["Daniel Mueller <deso@posteo.net>"]
 license = "GPL-3.0-or-later"
 homepage = "https://github.com/d-e-s-o/diff-parse"
 repository = "https://github.com/d-e-s-o/diff-parse.git"
+categories = [
+  "parsing",
+  "parser-implementations",
+  "text-processing",
+]
+keywords = [
+  "diff",
+  "unified-diff",
+  "parser",
+  "git",
+  "patch",
+]
 description = """
 A crate for parsing unified diffs.
 """
