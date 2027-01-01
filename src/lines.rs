@@ -1,4 +1,4 @@
-// Copyright (C) 2026 Daniel Mueller <deso@posteo.net>
+// Copyright (C) 2026-2027 Daniel Mueller <deso@posteo.net>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A module for splitting a byte stream into its lines.
@@ -19,6 +19,7 @@ const MAX_LINE: usize = 1024 * 1024;
 /// Input is read in chunks of a bounded size and lines are handed out
 /// as slices into the buffer these chunks accumulate in, so that a
 /// stream of any size is processed without keeping it around.
+#[derive(Debug)]
 pub(crate) struct Lines<R> {
   /// The source the bytes are read from.
   reader: R,

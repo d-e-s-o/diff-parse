@@ -1,4 +1,4 @@
-// Copyright (C) 2022-2026 Daniel Mueller <deso@posteo.net>
+// Copyright (C) 2022-2027 Daniel Mueller <deso@posteo.net>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A module for parsing diffs.
@@ -132,7 +132,7 @@ fn parse_hunk_header(line: &[u8]) -> Option<(&[u8], &[u8])> {
 
 
 /// An enumeration of the supported operations in a diff.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Op {
   /// Lines are being added.
   Add,
@@ -226,6 +226,7 @@ fn invalid_data(msg: String) -> Error {
 
 
 /// A type interpreting a diff and extracting relevant information.
+#[derive(Debug)]
 pub struct Parser<R> {
   /// The lines of the diff we are reading.
   lines: Lines<R>,
